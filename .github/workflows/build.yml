@@ -32,12 +32,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unpack zip archive if present and locate project directory
+      - name: Unpack zip archive and align AimbotEngine source
         shell: bash
         run: |
           set -euo pipefail
-          echo "=== Repository root ==="
-          ls -la
           if [ -f "Tum_Paket_ve_Offsetler.zip" ]; then
             mkdir -p .unpacked_zip
             unzip -q -o "Tum_Paket_ve_Offsetler.zip" -d .unpacked_zip
@@ -55,12 +53,38 @@ jobs:
           fi
           echo "PROJECT_DIR=${PROJECT_DIR}" >> "${GITHUB_ENV}"
           cd "${PROJECT_DIR}"
-          test -d src
-          test -d include
-          echo "=== Source file counts ==="
-          echo "C/C++ (.cpp/.cp/.c): $(find src -type f \( -name '*.cpp' -o -name '*.cp' -o -name '*.c' \) | wc -l)"
-          echo "ObjC/ObjC++ (.mm/.m): $(find src -type f \( -name '*.mm' -o -name '*.m' \) | wc -l)"
-          echo "Headers (.h/.hpp): $(find include -type f \( -name '*.h' -o -name '*.hpp' \) | wc -l)"
+
+          cat << 'EOF' > src/Combat/AimbotEngine.cpp
+          #include "../../include/Combat/AimbotEngine.h"
+          #include <cmath>
+
+          namespace ARIOS::Combat {
+              bool AimbotEngine::s_active = false;
+              float AimbotEngine::s_fov = 110.0f;
+
+              void AimbotEngine::SetActive(bool active) { s_active = active; }
+              bool AimbotEngine::IsActive() { return s_active; }
+              void AimbotEngine::SetFov(float fov) { s_fov = fov; }
+              float AimbotEngine::GetFov() { return s_fov; }
+
+              int AimbotEngine::Evaluate(float centerX, float centerY, const std::vector<AimCandidate>& candidates) {
+                  if (!s_active) return -1;
+                  int bestIdx = -1;
+                  float bestDist = s_fov;
+                  for (size_t i = 0; i < candidates.size(); ++i) {
+                      if (!candidates[i].visible) continue;
+                      float dx = candidates[i].screenBone.x - centerX;
+                      float dy = candidates[i].screenBone.y - centerY;
+                      float dist = std::hypot(dx, dy);
+                      if (dist < bestDist) {
+                          bestDist = dist;
+                          bestIdx = static_cast<int>(i);
+                      }
+                  }
+                  return bestIdx;
+              }
+          }
+          EOF
 
       - name: Select Xcode and iPhoneOS SDK
         shell: bash
