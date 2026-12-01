@@ -1,176 +1,103 @@
-name: Build AR IOS 4.7 Full Dylib
+name: Build AriosMenuKey iOS Dylib & Deb
 
 on:
-  workflow_dispatch:
-    inputs:
-      min_ios_version:
-        description: "Minimum iOS deployment target"
-        required: false
-        default: "15.0"
-      opt_level:
-        description: "Compiler optimization level (-O2 or -O3)"
-        required: false
-        default: "-O2"
   push:
-    branches:
-      - "main"
+    branches: [ main, master ]
   pull_request:
-    branches:
-      - "main"
+    branches: [ main, master ]
+  workflow_dispatch:
 
 jobs:
-  build-dylib:
+  build-ios:
     runs-on: macos-latest
-    timeout-minutes: 25
-
-    env:
-      OUTPUT_DYLIB: build/ARIOS_47.dylib
-      IPHONEOS_DEPLOYMENT_TARGET: ${{ inputs.min_ios_version || '15.0' }}
-      OPT_FLAG: ${{ inputs.opt_level || '-O2' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unpack zip archive and align AimbotEngine source
-        shell: bash
+      - name: Select Xcode
         run: |
-          set -euo pipefail
-          if [ -f "Tum_Paket_ve_Offsetler.zip" ]; then
-            mkdir -p .unpacked_zip
-            unzip -q -o "Tum_Paket_ve_Offsetler.zip" -d .unpacked_zip
-          fi
-          if [ -d "AR_IOS_VIP_47_Full_Menu/src" ]; then
-            PROJECT_DIR="AR_IOS_VIP_47_Full_Menu"
-          elif [ -d ".unpacked_zip/AR_IOS_VIP_47_Full_Menu/src" ]; then
-            PROJECT_DIR=".unpacked_zip/AR_IOS_VIP_47_Full_Menu"
-          elif [ -d "src" ]; then
-            PROJECT_DIR="."
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Prepare build directories
+        run: |
+          mkdir -p build/obj
+          mkdir -p build/deb/Library/MobileSubstrate/DynamicLibraries
+          mkdir -p build/deb/DEBIAN
+
+      - name: Compile src/AriosMenuKey.mm (arm64)
+        run: |
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun -sdk iphoneos clang++ \
+            -arch arm64 \
+            -isysroot "$SDK_PATH" \
+            -miphoneos-version-min=14.0 \
+            -std=c++17 \
+            -ObjC++ \
+            -fobjc-arc \
+            -fmodules \
+            -dynamiclib \
+            -O2 \
+            -Wall \
+            -Wno-deprecated-declarations \
+            -framework Foundation \
+            -framework UIKit \
+            -framework Metal \
+            -framework MetalKit \
+            -framework QuartzCore \
+            -framework Security \
+            -framework CoreGraphics \
+            -install_name /Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.dylib \
+            src/AriosMenuKey.mm \
+            -o build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.dylib
+
+      - name: Sign Dylib (ad-hoc ldid / codesign)
+        run: |
+          if command -v ldid >/dev/null 2>&1; then
+            ldid -S build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.dylib
           else
-            FOUND_SRC="$(find . -maxdepth 5 -type d -name src -not -path '*/__MACOSX/*' | head -n 1 || true)"
-            test -n "${FOUND_SRC}"
-            PROJECT_DIR="$(dirname "${FOUND_SRC}")"
+            codesign -f -s - build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.dylib
           fi
-          echo "PROJECT_DIR=${PROJECT_DIR}" >> "${GITHUB_ENV}"
-          cd "${PROJECT_DIR}"
 
-          cat << 'EOF' > src/Combat/AimbotEngine.cpp
-          #include "../../include/Combat/AimbotEngine.h"
-          #include <cmath>
-
-          namespace ARIOS::Combat {
-              bool AimbotEngine::s_active = false;
-              float AimbotEngine::s_fov = 110.0f;
-
-              void AimbotEngine::SetActive(bool active) { s_active = active; }
-              bool AimbotEngine::IsActive() { return s_active; }
-              void AimbotEngine::SetFov(float fov) { s_fov = fov; }
-              float AimbotEngine::GetFov() { return s_fov; }
-
-              int AimbotEngine::Evaluate(float centerX, float centerY, const std::vector<AimCandidate>& candidates) {
-                  if (!s_active) return -1;
-                  int bestIdx = -1;
-                  float bestDist = s_fov;
-                  for (size_t i = 0; i < candidates.size(); ++i) {
-                      if (!candidates[i].visible) continue;
-                      float dx = candidates[i].screenBone.x - centerX;
-                      float dy = candidates[i].screenBone.y - centerY;
-                      float dist = std::hypot(dx, dy);
-                      if (dist < bestDist) {
-                          bestDist = dist;
-                          bestIdx = static_cast<int>(i);
-                      }
-                  }
-                  return bestIdx;
-              }
+      - name: Create Filter Plist & Debian Control
+        run: |
+          cat << 'EOF' > build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.plist
+          {
+              Filter = {
+                  Bundles = (
+                      "com.apple.UIKit"
+                  );
+              };
           }
           EOF
 
-          echo "=== All files under project ==="
-          find . -maxdepth 4 -not -path '*/__MACOSX/*' | sort
+          cat << 'EOF' > build/deb/DEBIAN/control
+          Package: com.arios.menukey
+          Name: AriosMenuKey
+          Version: 1.0.0
+          Architecture: iphoneos-arm
+          Description: ARVIPP Full Metal UI & Pass-Through Overlay Menu
+          Maintainer: Arios
+          Author: Arios
+          Section: Tweaks
+          Depends: mobilesubstrate
+          EOF
 
-      - name: Select Xcode and iPhoneOS SDK
-        shell: bash
+      - name: Package .deb (if dpkg-deb is available)
         run: |
-          set -euo pipefail
-          xcodebuild -version
-          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
-          echo "SDK_PATH=${SDK_PATH}"
-          test -d "${SDK_PATH}"
-          echo "SDK_PATH=${SDK_PATH}" >> "${GITHUB_ENV}"
+          if ! command -v dpkg-deb >/dev/null 2>&1; then
+            brew install dpkg
+          fi
+          chmod -R 0755 build/deb/DEBIAN
+          dpkg-deb -Zgzip -b build/deb build/com.arios.menukey_1.0.0_iphoneos-arm.deb
 
-      - name: Compile all sources into ARIOS_47.dylib (arm64)
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "${PROJECT_DIR}"
-          mkdir -p build build/obj
-
-          CXX="xcrun --sdk iphoneos clang++"
-          COMMON_FLAGS=(
-            -arch arm64
-            -isysroot "${SDK_PATH}"
-            -miphoneos-version-min="${IPHONEOS_DEPLOYMENT_TARGET}"
-            "${OPT_FLAG}"
-            -fPIC
-            -Iinclude
-            -w
-          )
-          CPP_FLAGS=(
-            -std=c++17
-          )
-          OBJCXX_FLAGS=(
-            -std=c++17
-            -fobjc-arc
-          )
-          LINK_FLAGS=(
-            -dynamiclib
-            -arch arm64
-            -isysroot "${SDK_PATH}"
-            -miphoneos-version-min="${IPHONEOS_DEPLOYMENT_TARGET}"
-            -install_name "@rpath/ARIOS_47.dylib"
-            -framework Foundation
-            -framework UIKit
-            -framework Metal
-            -framework MetalKit
-            -framework QuartzCore
-            -framework CoreGraphics
-            -framework Security
-            -lc++
-          )
-
-          OBJ_FILES=()
-
-          while IFS= read -r -d '' src; do
-            obj="build/obj/$(echo "${src}" | tr '/.' '__').o"
-            echo "Compiling C/C++: ${src}"
-            ${CXX} "${COMMON_FLAGS[@]}" "${CPP_FLAGS[@]}" -c "${src}" -o "${obj}"
-            OBJ_FILES+=("${obj}")
-          done < <(find src -type f \( -name '*.cpp' -o -name '*.cp' -o -name '*.c' \) -print0 | sort -z)
-
-          while IFS= read -r -d '' src; do
-            obj="build/obj/$(echo "${src}" | tr '/.' '__').o"
-            echo "Compiling ObjC/ObjC++: ${src}"
-            ${CXX} "${COMMON_FLAGS[@]}" "${OBJCXX_FLAGS[@]}" -c "${src}" -o "${obj}"
-            OBJ_FILES+=("${obj}")
-          done < <(find src -type f \( -name '*.mm' -o -name '*.m' \) -print0 | sort -z)
-
-          echo "Total object files compiled: ${#OBJ_FILES[@]}"
-          ${CXX} "${OBJ_FILES[@]}" "${LINK_FLAGS[@]}" -o "${OUTPUT_DYLIB}"
-
-      - name: Verify Mach-O arm64 dylib
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "${PROJECT_DIR}"
-          test -f "${OUTPUT_DYLIB}"
-          ls -lh "${OUTPUT_DYLIB}"
-          file "${OUTPUT_DYLIB}"
-          nm -gU "${OUTPUT_DYLIB}" | head -n 60 || true
-
-      - name: Upload Dylib Artifact
+      - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ARIOS_47_Full_Dylib
-          path: ${{ env.PROJECT_DIR }}/${{ env.OUTPUT_DYLIB }}
-          if-no-files-found: error
+          name: AriosMenuKey-iOS-Build
+          path: |
+            build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.dylib
+            build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.plist
+            build/com.arios.menukey_1.0.0_iphoneos-arm.deb
