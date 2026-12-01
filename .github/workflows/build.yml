@@ -24,7 +24,6 @@ jobs:
     timeout-minutes: 25
 
     env:
-      PROJECT_DIR: AR_IOS_VIP_47_Full_Menu
       OUTPUT_DYLIB: build/ARIOS_47.dylib
       IPHONEOS_DEPLOYMENT_TARGET: ${{ inputs.min_ios_version || '15.0' }}
       OPT_FLAG: ${{ inputs.opt_level || '-O2' }}
@@ -33,19 +32,29 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify project layout and source files
+      - name: Locate project directory and verify layout
         shell: bash
         run: |
           set -euo pipefail
-          test -d "${PROJECT_DIR}"
+          echo "=== Repository root ==="
+          ls -la
+          if [ -d "AR_IOS_VIP_47_Full_Menu/src" ]; then
+            PROJECT_DIR="AR_IOS_VIP_47_Full_Menu"
+          elif [ -d "src" ]; then
+            PROJECT_DIR="."
+          else
+            FOUND_SRC="$(find . -maxdepth 4 -type d -name src | head -n 1 || true)"
+            test -n "${FOUND_SRC}"
+            PROJECT_DIR="$(dirname "${FOUND_SRC}")"
+          fi
+          echo "PROJECT_DIR=${PROJECT_DIR}" >> "${GITHUB_ENV}"
           cd "${PROJECT_DIR}"
-          echo "=== Project structure ==="
-          find . -maxdepth 4 -not -path '*/.*' | sort
+          test -d src
+          test -d include
           echo "=== Source file counts ==="
           echo "C/C++ (.cpp/.cp/.c): $(find src -type f \( -name '*.cpp' -o -name '*.cp' -o -name '*.c' \) | wc -l)"
           echo "ObjC/ObjC++ (.mm/.m): $(find src -type f \( -name '*.mm' -o -name '*.m' \) | wc -l)"
           echo "Headers (.h/.hpp): $(find include -type f \( -name '*.h' -o -name '*.hpp' \) | wc -l)"
-          echo "Shaders (.metal): $(find shaders -type f -name '*.metal' 2>/dev/null | wc -l || true)"
 
       - name: Select Xcode and iPhoneOS SDK
         shell: bash
@@ -129,5 +138,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ARIOS_47_Full_Dylib
-          path: ${PROJECT_DIR}/${OUTPUT_DYLIB}
+          path: ${{ env.PROJECT_DIR }}/${{ env.OUTPUT_DYLIB }}
           if-no-files-found: error
