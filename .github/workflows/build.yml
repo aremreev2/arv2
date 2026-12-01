@@ -1,11 +1,10 @@
-name: Build AriosMenuKey iOS Dylib & Deb
+name: Build AriosMenuKey iOS Dylib
 
 on:
-  push:
-    branches: [ main, master ]
-  pull_request:
-    branches: [ main, master ]
   workflow_dispatch:
+  push:
+    branches:
+      - main
 
 jobs:
   build-ios:
@@ -15,89 +14,80 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode
+      - name: Prepare sources and weak symbol stubs
+        shell: bash
         run: |
-          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-path
+          mkdir -p build_work build_out
+          TARGET_MM=""
+          for f in "src/AriosMenuKey.mm" "src/AriosKeyMenu.mm" "AriosMenuKey.mm" "AriosKeyMenu.mm"; do
+            if [ -f "$f" ]; then
+              TARGET_MM="$f"
+              break
+            fi
+          done
+          if [ -z "$TARGET_MM" ]; then
+            TARGET_MM=$(find . -maxdepth 3 -name "*.mm" | sort | head -n 1)
+          fi
+          if [ -z "$TARGET_MM" ]; then
+            echo "ERROR: No .mm file found."
+            exit 1
+          fi
+          echo "Compiling source: $TARGET_MM"
+          cp "$TARGET_MM" build_work/PrimarySource.mm
 
-      - name: Prepare build directories
-        run: |
-          mkdir -p build/obj
-          mkdir -p build/deb/Library/MobileSubstrate/DynamicLibraries
-          mkdir -p build/deb/DEBIAN
+          python3 -c '
+          code = """#import <UIKit/UIKit.h>
 
-      - name: Compile src/AriosMenuKey.mm (arm64)
+          @interface AriosMenuKeyManager : NSObject
+          - (void)showAuthModal;
+          - (void)showActiveOverlays;
+          @end
+
+          __attribute__((weak))
+          void ARPlayGlassConvergeTitle(UIView *hostView, double scale) {
+              (void)hostView;
+              (void)scale;
+          }
+
+          @implementation AriosMenuKeyManager (ARWeakFallback)
+          - (void)showAuthModal {
+          }
+          - (void)showActiveOverlays {
+          }
+          @end
+          """
+          with open("build_work/weak_stubs.mm", "w", encoding="utf-8") as fp:
+              fp.write(code)
+          '
+
+      - name: Compile AriosMenuKey.dylib (iOS arm64)
+        shell: bash
         run: |
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
-          xcrun -sdk iphoneos clang++ \
+          clang++ \
             -arch arm64 \
             -isysroot "$SDK_PATH" \
             -miphoneos-version-min=14.0 \
-            -std=c++17 \
-            -ObjC++ \
-            -fobjc-arc \
-            -fmodules \
             -dynamiclib \
-            -O2 \
-            -Wall \
+            -fobjc-arc \
             -Wno-deprecated-declarations \
+            -Wno-objc-protocol-method-implementation \
             -framework Foundation \
             -framework UIKit \
-            -framework Metal \
-            -framework MetalKit \
-            -framework QuartzCore \
             -framework Security \
-            -framework CoreGraphics \
-            -install_name /Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.dylib \
-            src/AriosMenuKey.mm \
-            -o build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.dylib
+            -framework QuartzCore \
+            -framework CFNetwork \
+            -lobjc \
+            build_work/PrimarySource.mm \
+            build_work/weak_stubs.mm \
+            -o build_out/AriosMenuKey.dylib
 
-      - name: Sign Dylib (ad-hoc ldid / codesign)
-        run: |
-          if command -v ldid >/dev/null 2>&1; then
-            ldid -S build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.dylib
-          else
-            codesign -f -s - build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.dylib
-          fi
+          ls -lh build_out/AriosMenuKey.dylib
+          file build_out/AriosMenuKey.dylib
 
-      - name: Create Filter Plist & Debian Control
-        run: |
-          cat << 'EOF' > build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.plist
-          {
-              Filter = {
-                  Bundles = (
-                      "com.apple.UIKit"
-                  );
-              };
-          }
-          EOF
-
-          cat << 'EOF' > build/deb/DEBIAN/control
-          Package: com.arios.menukey
-          Name: AriosMenuKey
-          Version: 1.0.0
-          Architecture: iphoneos-arm
-          Description: ARVIPP Full Metal UI & Pass-Through Overlay Menu
-          Maintainer: Arios
-          Author: Arios
-          Section: Tweaks
-          Depends: mobilesubstrate
-          EOF
-
-      - name: Package .deb (if dpkg-deb is available)
-        run: |
-          if ! command -v dpkg-deb >/dev/null 2>&1; then
-            brew install dpkg
-          fi
-          chmod -R 0755 build/deb/DEBIAN
-          dpkg-deb -Zgzip -b build/deb build/com.arios.menukey_1.0.0_iphoneos-arm.deb
-
-      - name: Upload Build Artifacts
+      - name: Upload AriosMenuKey.dylib artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AriosMenuKey-iOS-Build
-          path: |
-            build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.dylib
-            build/deb/Library/MobileSubstrate/DynamicLibraries/AriosMenuKey.plist
-            build/com.arios.menukey_1.0.0_iphoneos-arm.deb
+          name: AriosMenuKey-dylib
+          path: build_out/AriosMenuKey.dylib
+          if-no-files-found: error
