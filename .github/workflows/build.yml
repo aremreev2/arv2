@@ -1,398 +1,133 @@
-name: Build AR IOS VIP Dylib & Clean ZIP
+name: Build AR IOS 4.7 Full Dylib
 
 on:
-  push:
-    branches: [ "main" ]
   workflow_dispatch:
-
-concurrency:
-  group: build-ar-ios-vip-${{ github.ref }}
-  cancel-in-progress: true
+    inputs:
+      min_ios_version:
+        description: "Minimum iOS deployment target"
+        required: false
+        default: "15.0"
+      opt_level:
+        description: "Compiler optimization level (-O2 or -O3)"
+        required: false
+        default: "-O2"
+  push:
+    branches:
+      - "main"
+  pull_request:
+    branches:
+      - "main"
 
 jobs:
-  build-ar-ios-vip:
-    runs-on: macos-latest
+  build-dylib:
+    runs-on: macos-14
     timeout-minutes: 25
+
+    env:
+      PROJECT_DIR: AR_IOS_VIP_47_Full_Menu
+      OUTPUT_DYLIB: build/ARIOS_47.dylib
+      IPHONEOS_DEPLOYMENT_TARGET: ${{ inputs.min_ios_version || '15.0' }}
+      OPT_FLAG: ${{ inputs.opt_level || '-O2' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unpack @pubg ios.zip, clean junk, translate to English, rebrand to AR IOS VIP, and inject offsets
+      - name: Verify project layout and source files
+        shell: bash
         run: |
-          rm -rf work_raw AR_IOS_VIP_Clean out_artifacts
-          mkdir -p work_raw AR_IOS_VIP_Clean out_artifacts
+          set -euo pipefail
+          test -d "${PROJECT_DIR}"
+          cd "${PROJECT_DIR}"
+          echo "=== Project structure ==="
+          find . -maxdepth 4 -not -path '*/.*' | sort
+          echo "=== Source file counts ==="
+          echo "C/C++ (.cpp/.cp/.c): $(find src -type f \( -name '*.cpp' -o -name '*.cp' -o -name '*.c' \) | wc -l)"
+          echo "ObjC/ObjC++ (.mm/.m): $(find src -type f \( -name '*.mm' -o -name '*.m' \) | wc -l)"
+          echo "Headers (.h/.hpp): $(find include -type f \( -name '*.h' -o -name '*.hpp' \) | wc -l)"
+          echo "Shaders (.metal): $(find shaders -type f -name '*.metal' 2>/dev/null | wc -l || true)"
 
-          python3 - << 'PYEOF'
-          import os, re, shutil, zipfile, pathlib
-
-          # 1. Extract @pubg ios.zip handling CP437/UTF-8/GBK Chinese filenames safely
-          zip_path = pathlib.Path("@pubg ios.zip")
-          if not zip_path.exists():
-              zips = [p for p in pathlib.Path(".").glob("*.zip")]
-              assert zips, "No zip file found in repository root!"
-              zip_path = zips[0]
-
-          raw_dir = pathlib.Path("work_raw")
-          with zipfile.ZipFile(zip_path, "r") as zf:
-              for info in zf.infolist():
-                  if not (info.flag_bits & 0x800):
-                      try:
-                          fname = info.filename.encode("cp437").decode("utf-8")
-                      except Exception:
-                          try:
-                              fname = info.filename.encode("cp437").decode("gbk")
-                          except Exception:
-                              fname = info.filename
-                  else:
-                      fname = info.filename
-                  dest = raw_dir / fname
-                  if info.is_dir():
-                      dest.mkdir(parents=True, exist_ok=True)
-                  else:
-                      dest.parent.mkdir(parents=True, exist_ok=True)
-                      with zf.open(info) as src, open(dest, "wb") as out:
-                          shutil.copyfileobj(src, out)
-
-          # Locate project root inside extracted folder
-          src_root = raw_dir / "pubg2.6.0雷达自瞄"
-          if not src_root.exists():
-              subdirs = [d for d in raw_dir.iterdir() if d.is_dir() and d.name != "__MACOSX"]
-              src_root = subdirs[0] if subdirs else raw_dir
-
-          clean_root = pathlib.Path("AR_IOS_VIP_Clean")
-          shutil.copytree(src_root, clean_root, dirs_exist_ok=True)
-
-          # 2. Remove all unnecessary build artifacts, old .deb packages, .DS_Store, and imgui_demo.cpp
-          for junk_dir in [".theos", "packages", "__MACOSX"]:
-              jd = clean_root / junk_dir
-              if jd.exists():
-                  shutil.rmtree(jd, ignore_errors=True)
-
-          demo_cpp = clean_root / "Dolphins" / "imgui" / "imgui_demo.cpp"
-          if demo_cpp.exists():
-              demo_cpp.unlink()
-
-          for p in list(clean_root.rglob("*")):
-              if p.is_file() and (p.name == ".DS_Store" or p.name.startswith("._")):
-                  p.unlink()
-
-          # 3. Rename Chinese source files to clean English names
-          mod_dir = clean_root / "Dolphins" / "Module"
-          renames = {
-              mod_dir / "菜单.h": mod_dir / "Menu.h",
-              mod_dir / "菜单.mm": mod_dir / "Menu.mm",
-              mod_dir / "视图.h": mod_dir / "ViewModule.h",
-              mod_dir / "视图.mm": mod_dir / "ViewModule.mm",
-          }
-          for old_f, new_f in renames.items():
-              if old_f.exists():
-                  shutil.move(str(old_f), str(new_f))
-
-          # 4. Parse rapor.txt offsets
-          report_entries = []
-          for rpath in [pathlib.Path("rapor.txt"), clean_root / "rapor.txt"]:
-              if rpath.exists():
-                  cur_sec = "GENERAL"
-                  for line in rpath.read_text(encoding="utf-8", errors="ignore").splitlines():
-                      line = line.strip()
-                      ms = re.match(r"^###\s*\[([^\]]+)\]", line)
-                      if ms:
-                          cur_sec = ms.group(1).strip()
-                          continue
-                      mi = re.match(r"^\[(0x[0-9A-Fa-f]+)\]\s*\(([^)]+)\)\s*->\s*(.+)$", line)
-                      if mi:
-                          report_entries.append((cur_sec, mi.group(1), mi.group(2).strip(), mi.group(3).strip()))
-                  break
-
-          # 5. Update crossoffsets.h and crossoffsets.mm with your 6 runtime offsets
-          crossoffsets_h = clean_root / "Dolphins" / "crossoffsets.h"
-          crossoffsets_h.write_text('''#import <Foundation/Foundation.h>
-          #include <stdint.h>
-
-          typedef struct {
-              long gWorldFun;
-              long gWorldData;
-              long gNameFun;
-              long gNameData;
-              long guObjectArray;
-              long actorArrayDecryFun;
-          } OffsetValues;
-
-          @interface OffsetsManager : NSObject
-
-          + (OffsetValues)getOffsetsForBundleID:(NSString *)bundleID;
-
-          @end
-          ''', encoding="utf-8")
-
-          crossoffsets_mm = mod_dir / "crossoffsets.mm"
-          crossoffsets_mm.write_text('''#import "Dolphins/crossoffsets.h"
-
-          @implementation OffsetsManager
-
-          + (OffsetValues)getOffsetsForBundleID:(NSString *)bundleID {
-              // AR IOS VIP Updated Runtime Offsets
-              OffsetValues updatedOffsets = {
-                  0x10223CD4C, // GWorld Function
-                  0x10B103D80, // GWorld Data
-                  0x105487F70, // GName Function
-                  0x10ACADED0, // GName Data
-                  0x10AEEA7E8, // GUObjectArray
-                  0x106800304  // ActorArray Decry Function
-              };
-              return updatedOffsets;
-          }
-
-          @end
-          ''', encoding="utf-8")
-
-          # 6. Append AR IOS VIP offsets & rapor.txt table into Dolphins/utils/pubg_offset.h
-          pubg_offset_h = clean_root / "Dolphins" / "utils" / "pubg_offset.h"
-          orig_offset_txt = pubg_offset_h.read_text(encoding="utf-8", errors="ignore") if pubg_offset_h.exists() else "#pragma once\n"
-          if "#pragma once" not in orig_offset_txt:
-              orig_offset_txt = "#pragma once\n" + orig_offset_txt
-
-          extra_lines = [
-              "",
-              "// ==========================================================",
-              "// AR IOS VIP - Runtime Global Offsets & Binary Report Offsets",
-              "// ==========================================================",
-              "#include <stdint.h>",
-              "#include <stddef.h>",
-              "namespace ARIOSVIPOffsets {",
-              "    static constexpr uintptr_t GUObjectArray        = 0x10AEEA7E8;",
-              "    static constexpr uintptr_t GName_Function       = 0x105487F70;",
-              "    static constexpr uintptr_t GWorld_Data          = 0x10B103D80;",
-              "    static constexpr uintptr_t GWorld_Function      = 0x10223CD4C;",
-              "    static constexpr uintptr_t GName_Data           = 0x10ACADED0;",
-              "    static constexpr uintptr_t ActorArray_Decry_Fun = 0x106800304;",
-              "",
-              "    struct BinaryReportOffset {",
-              "        const char* category;",
-              "        uintptr_t offset;",
-              "        const char* tag;",
-              "        const char* symbol;",
-              "    };",
-              "",
-              "    static constexpr BinaryReportOffset kReportTable[] = {",
-          ]
-          for sec, addr, tag, sym in report_entries:
-              s_sec = sec.replace("\\", "\\\\").replace('"', '\\"')
-              s_tag = tag.replace("\\", "\\\\").replace('"', '\\"')
-              s_sym = sym.replace("\\", "\\\\").replace('"', '\\"')
-              extra_lines.append(f'        {{ "{s_sec}", {addr}, "{s_tag}", "{s_sym}" }},')
-          extra_lines += [
-              "    };",
-              f"    static constexpr size_t kReportCount = {len(report_entries)};",
-              "} // namespace ARIOSVIPOffsets",
-              ""
-          ]
-          pubg_offset_h.write_text(orig_offset_txt + "\n".join(extra_lines), encoding="utf-8")
-
-          # 7. Translate Chinese strings/comments, update includes, remove Telegram popup & old branding
-          zh_dict = {
-              "Dolphins/Module/菜单.h": "Dolphins/Module/Menu.h",
-              "Dolphins/Module/菜单.mm": "Dolphins/Module/Menu.mm",
-              "Dolphins/Module/视图.h": "Dolphins/Module/ViewModule.h",
-              "Dolphins/Module/视图.mm": "Dolphins/Module/ViewModule.mm",
-              "HEXIPA ESP PUBG 3.0.0  Telegram @hex_ipa": "AR IOS VIP",
-              "HEXIPA": "AR IOS VIP",
-              "dolphins.ini": "ar_ios_vip.ini",
-              "蹲走": "CROUCH WALK",
-              "蹲下丢雷": "CROUCH THROW GRENADE",
-              "趴下丢雷": "PRONE THROW GRENADE",
-              "趴下开镜": "PRONE SCOPE",
-              "蹲下开镜": "CROUCH SCOPE",
-              "站立": "STAND",
-              "挥拳": "PUNCH",
-              "拿枪": "HOLDING WEAPON",
-              "开火": "FIRING",
-              "游泳": "SWIMMING",
-              "击倒": "KNOCKED",
-              "开镜": "SCOPE",
-              "开枪": "SHOOTING",
-              "歪头": "PEEKING",
-              "奔跑": "RUNNING",
-              "拉手雷": "COOKING GRENADE",
-              "趴着": "PRONE",
-              "蹲着": "CROUCHING",
-              "跳跃": "JUMPING",
-              "蹲着歪头": "CROUCH PEEK",
-              "蹲着开火": "CROUCH FIRING",
-              "换弹中": "RELOADING",
-              "趴着开火": "PRONE FIRING",
-              "趴着换弹": "PRONE RELOADING",
-              "蹲着换弹": "CROUCH RELOADING",
-              "翻墙中": "VAULTING",
-              "乘坐": "IN VEHICLE",
-              "雷达自瞄": "Radar & Aimbot",
-              "自瞄": "Aimbot",
-              "雷达": "Radar",
-              "透视": "ESP",
-              "骨骼": "Skeleton",
-              "方框": "Box",
-              "天线": "Snaplines",
-              "血量": "Health",
-              "距离": "Distance",
-              "载具": "Vehicle",
-              "物资": "Loot",
-              "人物": "Player",
-              "人机": "Bot",
-              "倒地": "Knocked",
-              "无后座": "No Recoil",
-              "菜单": "AR IOS VIP Menu",
-              "视图": "AR IOS VIP View",
-              "卡密": "AR IOS VIP",
-              "验证": "Verified",
-              "登录": "Ready",
-          }
-
-          cjk_pattern = re.compile(r"[\u3400-\u9FFF\uF900-\uFAFF]+")
-          code_exts = {".h", ".hpp", ".m", ".mm", ".c", ".cpp", ".cc", ".txt", ".md"}
-
-          for f in clean_root.rglob("*"):
-              if not f.is_file() or f.suffix.lower() not in code_exts:
-                  continue
-              if f.name in {"jijia.h", "image_base64.h"}:
-                  continue
-              raw = f.read_text(encoding="utf-8", errors="ignore")
-              txt = raw
-              for k, v in zh_dict.items():
-                  txt = txt.replace(k, v)
-
-              # Remove forced Telegram browser opening on startup in OverlayView.mm
-              txt = re.sub(
-                  r'NSURL\s*\*\s*webURL\s*=\s*\[NSURL\s+URLWithString:@"https://t\.me/hex_ipa"\];\s*\[\[UIApplication\s+sharedApplication\]\s+openURL:webURL[^\]]*\];',
-                  '// Telegram redirect removed for AR IOS VIP',
-                  txt
-              )
-
-              # Update hardcoded 4-field OffsetValues initializer in Dolphins.mm to 6-field struct
-              txt = re.sub(
-                  r'OffsetValues\s+offsets\[\]\s*=\s*\{[^;]*\};',
-                  'OffsetValues offsets[] = { { 0x10223CD4C, 0x10B103D80, 0x105487F70, 0x10ACADED0, 0x10AEEA7E8, 0x106800304 } };',
-                  txt,
-                  flags=re.DOTALL
-              )
-
-              # Replace any remaining Chinese characters with English label
-              txt = cjk_pattern.sub("AR IOS VIP", txt)
-
-              if txt != raw:
-                  f.write_text(txt, encoding="utf-8")
-
-          # 8. Update Makefile and control for AR IOS VIP
-          makefile = clean_root / "Makefile"
-          if makefile.exists():
-              mk = makefile.read_text(encoding="utf-8", errors="ignore")
-              mk = mk.replace("TWEAK_NAME = hexipa", "TWEAK_NAME = AR_IOS_VIP")
-              mk = mk.replace("hexipa_", "AR_IOS_VIP_")
-              makefile.write_text(mk, encoding="utf-8")
-
-          ctrl = clean_root / "control"
-          if ctrl.exists():
-              ctrl.write_text(
-                  "Package: com.ariosvip.pubg\n"
-                  "Name: AR IOS VIP\n"
-                  "Version: 2.0\n"
-                  "Architecture: iphoneos-arm64\n"
-                  "Description: AR IOS VIP ESP and Aimbot\n"
-                  "Author: AR IOS VIP\n"
-                  "Maintainer: AR IOS VIP\n",
-                  encoding="utf-8"
-              )
-
-          if (clean_root / "hexipa.plist").exists():
-              shutil.move(str(clean_root / "hexipa.plist"), str(clean_root / "AR_IOS_VIP.plist"))
-
-          print(f"Successfully cleaned project and injected {len(report_entries)} report offsets.")
-          PYEOF
-
-          # Create cleaned English AR IOS VIP source ZIP artifact
-          zip -r -q out_artifacts/AR_IOS_VIP_Clean_Source.zip AR_IOS_VIP_Clean
-
-      - name: Compile single arm64 iOS dylib (AR_IOS_VIP.dylib)
+      - name: Select Xcode and iPhoneOS SDK
+        shell: bash
         run: |
-          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          set -euo pipefail
+          xcodebuild -version
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          echo "SDK_PATH=${SDK_PATH}"
+          test -d "${SDK_PATH}"
+          echo "SDK_PATH=${SDK_PATH}" >> "${GITHUB_ENV}"
 
-          INC_FLAGS=(
-            "-IAR_IOS_VIP_Clean"
-            "-IAR_IOS_VIP_Clean/Dolphins"
-            "-IAR_IOS_VIP_Clean/Dolphins/imgui"
-            "-IAR_IOS_VIP_Clean/Dolphins/utils"
-            "-IAR_IOS_VIP_Clean/Dolphins/View"
-            "-IAR_IOS_VIP_Clean/Dolphins/View/CustomView"
-            "-IAR_IOS_VIP_Clean/Dolphins/Module"
-            "-IAR_IOS_VIP_Clean/CydiaSubstrate.framework/Headers"
-            "-IAR_IOS_VIP_Clean/JRMemory.framework/Headers"
+      - name: Compile AR IOS 4.7 Dylib (arm64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${PROJECT_DIR}"
+          mkdir -p build build/obj
+
+          CXX="xcrun --sdk iphoneos clang++"
+          COMMON_FLAGS=(
+            -arch arm64
+            -isysroot "${SDK_PATH}"
+            -miphoneos-version-min="${IPHONEOS_DEPLOYMENT_TARGET}"
+            "${OPT_FLAG}"
+            -fPIC
+            -Iinclude
+            -Wno-unused-variable
+            -Wno-unused-parameter
+          )
+          CPP_FLAGS=(
+            -std=c++17
+          )
+          OBJCXX_FLAGS=(
+            -std=c++17
+            -fobjc-arc
+          )
+          LINK_FLAGS=(
+            -dynamiclib
+            -arch arm64
+            -isysroot "${SDK_PATH}"
+            -miphoneos-version-min="${IPHONEOS_DEPLOYMENT_TARGET}"
+            -install_name "@rpath/ARIOS_47.dylib"
+            -framework Foundation
+            -framework UIKit
+            -framework Metal
+            -framework MetalKit
+            -framework QuartzCore
+            -framework CoreGraphics
+            -framework Security
+            -lc++
           )
 
-          SRC_FILES=(
-            "AR_IOS_VIP_Clean/Dolphins/imgui/imgui.cpp"
-            "AR_IOS_VIP_Clean/Dolphins/imgui/imgui_draw.cpp"
-            "AR_IOS_VIP_Clean/Dolphins/imgui/imgui_tables.cpp"
-            "AR_IOS_VIP_Clean/Dolphins/imgui/imgui_widgets.cpp"
-            "AR_IOS_VIP_Clean/Dolphins/imgui/imgui_impl_metal.mm"
-            "AR_IOS_VIP_Clean/Dolphins/utils/imgui_tools.cpp"
-            "AR_IOS_VIP_Clean/Dolphins/utils/stb_image.cpp"
-            "AR_IOS_VIP_Clean/Dolphins/utils/ini_rw.cpp"
-            "AR_IOS_VIP_Clean/Dolphins/utils/memory_tools.cpp"
-            "AR_IOS_VIP_Clean/Dolphins/utils/module_tools.cpp"
-            "AR_IOS_VIP_Clean/Dolphins/utils/log.mm"
-            "AR_IOS_VIP_Clean/Dolphins/View/CustomView/UIView+YYAdd.m"
-            "AR_IOS_VIP_Clean/Dolphins/View/FloatView.mm"
-            "AR_IOS_VIP_Clean/Dolphins/View/OverlayView.mm"
-            "AR_IOS_VIP_Clean/Dolphins/Module/crossoffsets.mm"
-            "AR_IOS_VIP_Clean/Dolphins/Module/Menu.mm"
-            "AR_IOS_VIP_Clean/Dolphins/Module/ViewModule.mm"
-            "AR_IOS_VIP_Clean/Dolphins/Dolphins.mm"
-          )
+          OBJ_FILES=()
 
-          LIB_FLAGS=(
-            "AR_IOS_VIP_Clean/Dolphins/lib/libdobby.a"
-            "AR_IOS_VIP_Clean/Dolphins/lib/libcrypto.a"
-            "AR_IOS_VIP_Clean/Dolphins/lib/libssl.a"
-            "AR_IOS_VIP_Clean/JRMemory.framework/JRMemory"
-          )
+          while IFS= read -r -d '' src; do
+            obj="build/obj/$(echo "${src}" | tr '/.' '__').o"
+            ${CXX} "${COMMON_FLAGS[@]}" "${CPP_FLAGS[@]}" -c "${src}" -o "${obj}"
+            OBJ_FILES+=("${obj}")
+          done < <(find src -type f \( -name '*.cpp' -o -name '*.cp' -o -name '*.c' \) -print0 | sort -z)
 
-          clang++ \
-            -arch arm64 \
-            -isysroot "$SDK_PATH" \
-            -miphoneos-version-min=15.0 \
-            -std=c++17 \
-            -fobjc-arc \
-            -fpermissive \
-            -O2 \
-            -w \
-            "${INC_FLAGS[@]}" \
-            -shared \
-            -undefined dynamic_lookup \
-            -framework Foundation \
-            -framework UIKit \
-            -framework Metal \
-            -framework MetalKit \
-            -framework QuartzCore \
-            -framework CoreGraphics \
-            -framework CoreText \
-            -framework Security \
-            -framework AVFoundation \
-            -framework Accelerate \
-            -framework GLKit \
-            -framework SystemConfiguration \
-            -framework GameController \
-            "${SRC_FILES[@]}" \
-            "${LIB_FLAGS[@]}" \
-            -o out_artifacts/AR_IOS_VIP.dylib
+          while IFS= read -r -d '' src; do
+            obj="build/obj/$(echo "${src}" | tr '/.' '__').o"
+            ${CXX} "${COMMON_FLAGS[@]}" "${OBJCXX_FLAGS[@]}" -c "${src}" -o "${obj}"
+            OBJ_FILES+=("${obj}")
+          done < <(find src -type f \( -name '*.mm' -o -name '*.m' \) -print0 | sort -z)
 
-          file out_artifacts/AR_IOS_VIP.dylib
-          ls -lh out_artifacts/
+          echo "Compiled ${#OBJ_FILES[@]} object files."
+          ${CXX} "${OBJ_FILES[@]}" "${LINK_FLAGS[@]}" -o "${OUTPUT_DYLIB}"
 
-      - name: Upload Clean ZIP and Compiled Dylib
+      - name: Verify Mach-O arm64 dylib
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${PROJECT_DIR}"
+          test -f "${OUTPUT_DYLIB}"
+          ls -lh "${OUTPUT_DYLIB}"
+          file "${OUTPUT_DYLIB}"
+          otool -L "${OUTPUT_DYLIB}"
+
+      - name: Upload Dylib Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AR_IOS_VIP_Package
-          path: |
-            out_artifacts/AR_IOS_VIP.dylib
-            out_artifacts/AR_IOS_VIP_Clean_Source.zip
+          name: ARIOS_47_Full_Dylib
+          path: ${PROJECT_DIR}/${OUTPUT_DYLIB}
           if-no-files-found: error
