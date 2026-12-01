@@ -86,6 +86,9 @@ jobs:
           }
           EOF
 
+          echo "=== All files under project ==="
+          find . -maxdepth 4 -not -path '*/__MACOSX/*' | sort
+
       - name: Select Xcode and iPhoneOS SDK
         shell: bash
         run: |
@@ -96,7 +99,7 @@ jobs:
           test -d "${SDK_PATH}"
           echo "SDK_PATH=${SDK_PATH}" >> "${GITHUB_ENV}"
 
-      - name: Compile AR IOS 4.7 Dylib (arm64)
+      - name: Compile all sources into ARIOS_47.dylib (arm64)
         shell: bash
         run: |
           set -euo pipefail
@@ -111,8 +114,7 @@ jobs:
             "${OPT_FLAG}"
             -fPIC
             -Iinclude
-            -Wno-unused-variable
-            -Wno-unused-parameter
+            -w
           )
           CPP_FLAGS=(
             -std=c++17
@@ -141,17 +143,19 @@ jobs:
 
           while IFS= read -r -d '' src; do
             obj="build/obj/$(echo "${src}" | tr '/.' '__').o"
+            echo "Compiling C/C++: ${src}"
             ${CXX} "${COMMON_FLAGS[@]}" "${CPP_FLAGS[@]}" -c "${src}" -o "${obj}"
             OBJ_FILES+=("${obj}")
           done < <(find src -type f \( -name '*.cpp' -o -name '*.cp' -o -name '*.c' \) -print0 | sort -z)
 
           while IFS= read -r -d '' src; do
             obj="build/obj/$(echo "${src}" | tr '/.' '__').o"
+            echo "Compiling ObjC/ObjC++: ${src}"
             ${CXX} "${COMMON_FLAGS[@]}" "${OBJCXX_FLAGS[@]}" -c "${src}" -o "${obj}"
             OBJ_FILES+=("${obj}")
           done < <(find src -type f \( -name '*.mm' -o -name '*.m' \) -print0 | sort -z)
 
-          echo "Compiled ${#OBJ_FILES[@]} object files."
+          echo "Total object files compiled: ${#OBJ_FILES[@]}"
           ${CXX} "${OBJ_FILES[@]}" "${LINK_FLAGS[@]}" -o "${OUTPUT_DYLIB}"
 
       - name: Verify Mach-O arm64 dylib
@@ -162,7 +166,7 @@ jobs:
           test -f "${OUTPUT_DYLIB}"
           ls -lh "${OUTPUT_DYLIB}"
           file "${OUTPUT_DYLIB}"
-          otool -L "${OUTPUT_DYLIB}"
+          nm -gU "${OUTPUT_DYLIB}" | head -n 60 || true
 
       - name: Upload Dylib Artifact
         uses: actions/upload-artifact@v4
