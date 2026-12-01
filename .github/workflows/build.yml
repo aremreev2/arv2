@@ -32,18 +32,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate project directory and verify layout
+      - name: Unpack zip archive if present and locate project directory
         shell: bash
         run: |
           set -euo pipefail
           echo "=== Repository root ==="
           ls -la
+          if [ -f "Tum_Paket_ve_Offsetler.zip" ]; then
+            mkdir -p .unpacked_zip
+            unzip -q -o "Tum_Paket_ve_Offsetler.zip" -d .unpacked_zip
+          fi
           if [ -d "AR_IOS_VIP_47_Full_Menu/src" ]; then
             PROJECT_DIR="AR_IOS_VIP_47_Full_Menu"
+          elif [ -d ".unpacked_zip/AR_IOS_VIP_47_Full_Menu/src" ]; then
+            PROJECT_DIR=".unpacked_zip/AR_IOS_VIP_47_Full_Menu"
           elif [ -d "src" ]; then
             PROJECT_DIR="."
           else
-            FOUND_SRC="$(find . -maxdepth 4 -type d -name src | head -n 1 || true)"
+            FOUND_SRC="$(find . -maxdepth 5 -type d -name src -not -path '*/__MACOSX/*' | head -n 1 || true)"
             test -n "${FOUND_SRC}"
             PROJECT_DIR="$(dirname "${FOUND_SRC}")"
           fi
